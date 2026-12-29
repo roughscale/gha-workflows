@@ -1,0 +1,74 @@
+name: Dependabot auto-merge
+description: Approve and auto-merge Dependabot PRs
+
+inputs:
+  allowed_update_types:
+    description: |
+      Comma separated list of update types to auto-approve and merge.
+      Valid values: major, minor, patch
+      Use "all" to allow all update types.
+    default: "all"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Fetch dependabot metadata
+      id: metadata
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      with:
+        github-token: ${{ github.token }}
+
+    - name: Verify every commit on the PR was authored by dependabot
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+      run: |
+        authors=$(gh pr view "$PR_URL" --json commits --jq '.commits[].authors[].login' | sort -u)
+        if [ "$authors" != "dependabot[bot]" ]; then
+          echo "PR contains a commit not authored by dependabot[bot] (found: $authors) - refusing to auto-merge."
+          exit 1
+        fi
+
+    - name: Check if update type is allowed
+      id: check_update_type
+      shell: bash
+      env:
+        UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        ALLOWED_UPDATE_TYPES: ${{ inputs.allowed_update_types }}
+      run: |
+        if [ "$ALLOWED_UPDATE_TYPES" == "all" ]; then
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        allowed=false
+        while IFS= read -r type; do
+          type="$(echo "$type" | xargs)"
+          case "$type" in
+            major) type="version-update:semver-major" ;;
+            minor) type="version-update:semver-minor" ;;
+            patch) type="version-update:semver-patch" ;;
+          esac
+          if [ -n "$type" ] && [ "$type" == "$UPDATE_TYPE" ]; then
+            allowed=true
+            break
+          fi
+        done < <(echo "$ALLOWED_UPDATE_TYPES" | tr ',' '\n')
+        echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+
+    - name: Approve a PR
+      if: ${{ steps.check_update_type.outputs.allowed == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+      run: gh pr review --approve "$PR_URL"
+
+    - name: Enable auto-merge for Dependabot PRs
+      if: ${{ steps.check_update_type.outputs.allowed == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+      run: gh pr merge --auto --squash "$PR_URL"

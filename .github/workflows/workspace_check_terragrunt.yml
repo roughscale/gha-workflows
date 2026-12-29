@@ -1,0 +1,86 @@
+name: "Terragrunt Workspace - Validate and Scan"
+
+on:
+  workflow_call:
+    inputs:
+      terraform_submodules_dir:
+        description: Name of the directory holding the terragrunt workspace's submodules
+        type: string
+        default: "_modules"
+      workspace_dir:
+        description: Path to the Terragrunt workspace to validate and scan
+        type: string
+        default: "."
+
+jobs:
+  check-terragrunt:
+    runs-on: ubuntu-latest
+    env:
+      TG_NON_INTERACTIVE: "true"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+
+      - run: |
+          terraform fmt -check -diff -recursive "${{ inputs.workspace_dir }}"
+
+  submodules-exist:
+    runs-on: ubuntu-latest
+    outputs:
+      submodules_exist: ${{ steps.check_submodules.outputs.exist }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - id: check_submodules
+        # zizmor: ignore[template-injection]
+        run: |
+          if [ -d "${{ format('{0}/{1}', inputs.workspace_dir, inputs.terraform_submodules_dir) }}" ];
+          then echo "exist=true" >> $GITHUB_OUTPUT;
+          else echo "exist=false";
+          fi;
+
+  find-terraform-submodules:
+    runs-on: ubuntu-latest
+    needs: submodules-exist
+    if: ${{ needs.submodules-exist.outputs.submodules_exist == 'true' }}
+    outputs:
+      folders: ${{ steps.list.outputs.folders }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - uses: kmanimaran/list-folder-action@6d9f96e7d8cfa8273c443f939f703c5190dbd2c8 #v4
+        id: list
+        with:
+          path: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}
+
+  check-terraform-submodules:
+    runs-on: ubuntu-latest
+    needs: find-terraform-submodules
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: ${{ fromJson(needs.find-terraform-submodules.outputs.folders) }}
+    steps:
+      - uses: roughscale/gha-workflows/validate_terraform@main # zizmor: ignore[unpinned-uses]
+        with:
+          workspace_dir: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}
+
+  vulnerability-scan:
+    runs-on: ubuntu-latest
+    needs: find-terraform-submodules
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: ${{ fromJson(needs.find-terraform-submodules.outputs.folders) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+
+      - run: terraform init -backend=false
+        working-directory: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}
+
+      - uses: roughscale/gha-workflows/iac_scan_terraform_trivy@main # zizmor: ignore[unpinned-uses]
+        with:
+          workspace_dir: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}

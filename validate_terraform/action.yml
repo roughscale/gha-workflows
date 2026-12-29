@@ -1,0 +1,26 @@
+name: 'Validate - Terraform'
+description: 'Lint and validate a Terraform module'
+inputs:
+  workspace_dir:
+    description: Path to the Terraform module to validate
+    required: true
+    default: "."
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+    - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+
+    - run: terraform init -backend=false
+      shell: bash
+      working-directory: ${{ inputs.workspace_dir }}
+
+    - run: terraform fmt -diff -check -recursive
+      shell: bash
+      working-directory: ${{ inputs.workspace_dir }}
+
+    - run: terraform validate
+      shell: bash
+      working-directory: ${{ inputs.workspace_dir }}

@@ -1,0 +1,35 @@
+name: 'Artifact Auth - AWS'
+description: 'Authenticates to a shared container image registry'
+inputs:
+  account_id:
+    description: The AWS account that hosts the registry
+    required: true
+
+  role_name:
+    description: The full relative role path to assume for registry access (e.g. roles/cloud_deploy)
+    required: true
+
+  registries:
+    description: Which registries to authenticate against, space-delimited - only "container" (ECR) is currently supported
+    default: container
+
+outputs:
+  container_registry_url:
+    description: The ECR hostname for this account
+    value: ${{ steps.ecr_login.outputs.registry }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: auth_aws
+      uses: roughscale/gha-workflows/auth_aws@main # zizmor: ignore[unpinned-uses]
+      with:
+        account_id: ${{ inputs.account_id }}
+        role_name: ${{ inputs.role_name }}
+
+    - name: Authenticate to ECR
+      if: contains(inputs.registries, 'container')
+      id: ecr_login
+      uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 #v2.2.1
+      with:
+        registries: "${{ inputs.account_id }}"

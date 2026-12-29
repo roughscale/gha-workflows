@@ -1,0 +1,40 @@
+name: 'Account Id Lookup - AWS'
+description: >
+  Resolve an AWS account id from a platform/environment pair via SSM Parameter Store.
+  Must run immediately after an auth_aws step that has established read access
+  (ssm:GetParameter) to the parameter path below - it does not authenticate itself.
+inputs:
+  environment:
+    description: The environment to resolve an account id for
+    required: true
+
+  platform:
+    description: The platform to resolve an account id for
+    required: true
+
+  parameter_path_prefix:
+    description: The SSM parameter path prefix accounts are stored under
+    default: /aws-accounts
+    required: false
+
+outputs:
+  account_id:
+    description: The resolved AWS account id
+    value: ${{ steps.resolve.outputs.account_id }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        PARAMETER_PATH_PREFIX: ${{ inputs.parameter_path_prefix }}
+      run: |
+        account_id="$(aws ssm get-parameter --name "${PARAMETER_PATH_PREFIX}/${PLATFORM}/${ENVIRONMENT}" --query Parameter.Value --output text)"
+        if [[ -z "$account_id" ]]; then
+          echo "::error title=account_id_lookup_aws::Could not resolve account_id for platform ${PLATFORM} environment ${ENVIRONMENT}"
+          exit 1
+        fi
+        echo "account_id=$account_id" >> "$GITHUB_OUTPUT"

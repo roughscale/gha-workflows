@@ -1,0 +1,126 @@
+name: Image Scan - Snyk
+description: Scan a container image for vulnerabilities and report findings on the pull request
+
+inputs:
+  container_image_repository:
+    description: 'Repository name of the container image to scan'
+    required: true
+
+  snyk_org_id:
+    description: 'The Snyk organization ID to use for the scan'
+    required: true
+
+  snyk_token:
+    description: 'The API token for Snyk authentication'
+    required: true
+
+  tags:
+    description: 'Tags identifying the container image to scan'
+    required: true
+
+  dockerfile:
+    description: 'Path to Dockerfile'
+    default: 'Dockerfile'
+    required: false
+
+  enable_container_monitor:
+    description: Allow Snyk to monitor the container image for new vulnerabilities
+    default: "false"
+
+  fail_on_scan_failure:
+    description: Fail a job if the scan results return a failure
+    default: "false"
+
+  sarif_output_file:
+    description: The name of the SARIF output file
+    default: snyk-scan-results.sarif
+
+outputs:
+  scan_clean:
+    description: 'true if the scan found no vulnerabilities, false if vulnerabilities were found'
+    value: ${{ steps.image_scan_snyk.outputs.scan_clean }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Snyk CLI
+      uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 #v1.0.0
+
+    - name: Extract Primary Tag
+      id: extract_primary_tag
+      shell: bash
+      env:
+        TAGS: ${{ inputs.tags }}
+      run: |
+        PRIMARY_TAG=$(echo "${TAGS}" | head -n 1)
+        echo "primary_tag=$PRIMARY_TAG" >> $GITHUB_OUTPUT
+
+    - name: Scan Image - Snyk
+      id: image_scan_snyk
+      shell: bash
+      env:
+        SNYK_TOKEN: ${{ inputs.snyk_token }}
+        SNYK_API: https://api.au.snyk.io
+        SARIF_OUTPUT_FILE: ${{ inputs.sarif_output_file }}
+        ENABLE_CONTAINER_MONITOR: ${{ inputs.enable_container_monitor }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        CONTAINER_IMAGE_REPOSITORY: ${{ inputs.container_image_repository }}
+        PRIMARY_TAG: ${{ steps.extract_primary_tag.outputs.primary_tag }}
+        SNYK_ORG_ID: ${{ inputs.snyk_org_id }}
+      run: |
+        # Capture exit code without failing the step (SARIF will still be written)
+        set +e
+        snyk container test ${PRIMARY_TAG} \
+          --severity-threshold=high \
+          --file="${DOCKERFILE}" \
+          --fail-on=all \
+          --sarif-file-output=$SARIF_OUTPUT_FILE \
+          --sarif-project-name="${CONTAINER_IMAGE_REPOSITORY}"
+        SNYK_EXIT_CODE=$?
+        set -e
+
+        if [ $SNYK_EXIT_CODE -eq 0 ]; then
+          echo "scan_clean=true" >> $GITHUB_OUTPUT
+        elif [ $SNYK_EXIT_CODE -eq 1 ]; then
+          echo "scan_clean=false" >> $GITHUB_OUTPUT
+        else
+          echo "::error::Snyk scan failed with exit code $SNYK_EXIT_CODE"
+          echo "scan_clean=false" >> $GITHUB_OUTPUT
+        fi
+
+        if [ "$ENABLE_CONTAINER_MONITOR" = "true" ]; then
+          snyk container monitor ${PRIMARY_TAG} \
+            --project-name="${CONTAINER_IMAGE_REPOSITORY}-container" \
+            --target-reference="${CONTAINER_IMAGE_REPOSITORY}" \
+            --org="${SNYK_ORG_ID}" \
+            --file="${DOCKERFILE}" \
+            --json > snyk-monitor-response.json || true
+
+          URL=$(cat snyk-monitor-response.json | jq -r '.[] | select(.scanResult.facts[].type == "dockerfileAnalysis") | .uri')
+          echo "Snyk Monitor URL: $URL" >> $GITHUB_STEP_SUMMARY
+        fi
+
+    - name: Upload Snyk Scan Sarif as Artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
+      with:
+        name: snyk-scan-results
+        path: ${{ inputs.sarif_output_file }}
+        retention-days: 7
+
+      # Pinning for https://github.com/reviewdog/reviewdog/issues/2079
+    - uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f #v1.5.0
+
+    - name: Report findings via reviewdog
+      shell: bash
+      env:
+        REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+        SARIF_OUTPUT_FILE: ${{ inputs.sarif_output_file }}
+        FAIL_ON_SCAN_FAILURE: ${{ inputs.fail_on_scan_failure }}
+      run: |
+        fail_level="none"
+        if [ "$FAIL_ON_SCAN_FAILURE" = "true" ]; then
+          fail_level="error"
+        fi
+
+        cat "$SARIF_OUTPUT_FILE" | reviewdog -filter-mode=nofilter -reporter=github-pr-review \
+                                        -fail-level="$fail_level" -f=sarif -diff="git diff"

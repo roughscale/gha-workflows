@@ -1,0 +1,73 @@
+name: "Run Command on Terragrunt"
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: Shell command to run when type is "command"
+        type: string
+        required: true
+
+      type:
+        description: The type of terraform action - plan|apply|deploy|command
+        type: string
+        default: "command"
+        required: true
+
+      workspace_dir:
+        description: Path to the Terragrunt working directory
+        type: string
+        required: true
+
+      account_id:
+        description: The AWS account to authenticate against
+        type: string
+        required: false
+
+      auth:
+        description: Whether to authenticate to AWS using account_id/role_name before running the command
+        type: boolean
+        default: true
+
+      continue_on_error:
+        description: Continue past errors in the run job instead of failing
+        type: boolean
+        default: false
+
+      environment:
+        description: The environment this run applies to
+        type: string
+
+      platform:
+        description: The platform this run applies to
+        type: string
+
+      read_only:
+        description: Is the command read only on deployed resources?
+        type: boolean
+        default: true
+
+      role_name:
+        description: The full relative role path to assume (e.g. roles/cloud_deploy)
+        type: string
+        required: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ inputs.continue_on_error }}
+    environment: ${{ inputs.read_only == false && format('{0}-{1}', inputs.platform, inputs.environment) ||  null }}
+    steps:
+      - uses: roughscale/gha-workflows/run_terragrunt@main # zizmor: ignore[unpinned-uses]
+        with:
+          workspace_dir: ${{ inputs.workspace_dir }}
+          command: ${{ inputs.command }}
+          type: ${{ inputs.type }}
+
+          platform: ${{ inputs.platform }}
+          environment: ${{ inputs.environment }}
+
+          auth: ${{ inputs.auth }}
+          account_id: ${{ inputs.account_id }}
+          role_name: ${{ inputs.role_name }}
+          read_only: ${{ inputs.read_only }}

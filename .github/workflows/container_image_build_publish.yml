@@ -1,0 +1,147 @@
+name: "Build and Publish Container Image"
+
+on:
+  workflow_call:
+    inputs:
+      account_id:
+        description: The AWS account that hosts the container registry
+        type: string
+        required: true
+
+      repository_name:
+        description: The name of the repository to publish the image to
+        type: string
+        required: true
+
+      role_name:
+        description: The full relative role path to assume for registry access (e.g. roles/cloud_deploy)
+        type: string
+        required: true
+
+      build-args:
+        description: The build arguments to pass to the build
+        type: string
+        required: false
+
+      context:
+        description: The base path of the docker context
+        type: string
+
+      dockerfile:
+        description: The path to the dockerfile
+        type: string
+
+      fail_on_scan_failure:
+        description: Fail a job if the scan results return a failure
+        type: boolean
+        default: false
+
+      flavor:
+        description: Adds a suffix to each tag, for repos that publish multiple images
+        type: string
+        default: ""
+        required: false
+
+      free_disk_space:
+        description: Remove unused tooling from build container
+        type: boolean
+        default: false
+
+      image_cache:
+        description: Create a registry backed build cache for this image
+        type: boolean
+        default: true
+
+      provenance:
+        description: Create a provenance attestation manifest in the container image
+        type: boolean
+        required: false
+        default: false
+
+      sbom:
+        description: Create an sbom attestation manifest in the container image
+        type: boolean
+        required: false
+        default: false
+
+      tags:
+        description: "Extra tags to add to the image, in docker-metadata-action format (https://github.com/marketplace/actions/docker-metadata-action)"
+        type: string
+        default: ""
+        required: false
+
+      target:
+        description: The name of the target image in a multistage build
+        type: string
+        required: false
+
+    secrets:
+      SNYK_API_TOKEN:
+        required: true
+      SNYK_ORG_ID:
+        required: true
+
+    outputs:
+      digest_image_url:
+        description: The digest image url
+        value: ${{ jobs.create_image.outputs.digest_image_url }}
+      container_digest:
+        description: The digest of the published image
+        value: ${{ jobs.create_image.outputs.container_digest }}
+
+permissions:
+  contents: read
+  id-token: write
+  checks: write
+
+jobs:
+  create_image:
+    outputs:
+      digest_image_url: ${{ steps.create_image.outputs.digest_image_url}}
+      container_digest: ${{ steps.create_image.outputs.container_digest}}
+      tags: |
+        ${{ steps.create_image.outputs.tags }}
+        ${{ steps.extra_tags.outputs.tags }}
+
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Remove unused tooling on build container
+        if: ${{ inputs.free_disk_space }}
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          preinstalled-runtimes: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: true
+
+      - id: create_image
+        uses: roughscale/gha-workflows/image_build_publish@main # zizmor: ignore[unpinned-uses]
+        with:
+          repository_name: ${{ inputs.repository_name }}
+          account_id: ${{ inputs.account_id }}
+          role_name: ${{ inputs.role_name }}
+          flavor: ${{ inputs.flavor }}
+          dockerfile: ${{ inputs.dockerfile }}
+          context: ${{ inputs.context }}
+          target: ${{ inputs.target }}
+          snyk_token: ${{ secrets.SNYK_API_TOKEN }}
+          snyk_org_id: ${{ secrets.SNYK_ORG_ID }}
+          build_args: ${{ inputs.build-args }}
+          image_cache: ${{ inputs.image_cache }}
+          fail_on_scan_failure: ${{ inputs.fail_on_scan_failure }}
+          provenance: ${{ inputs.provenance }}
+          sbom: ${{ inputs.sbom }}
+
+      - id: extra_tags
+        uses: roughscale/gha-workflows/image_add_tags@main # zizmor: ignore[unpinned-uses]
+        if: ${{ inputs.tags != '' }}
+        with:
+          repository_name: ${{ inputs.repository_name }}
+          account_id: ${{ inputs.account_id }}
+          role_name: ${{ inputs.role_name }}
+          image_digest: ${{ steps.create_image.outputs.container_digest }}
+          tags: ${{ inputs.tags }}

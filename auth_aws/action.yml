@@ -1,0 +1,38 @@
+name: 'Auth - AWS'
+description: 'Exchanges a GitHub OIDC token for temporary AWS credentials in a specific account and role'
+inputs:
+  account_id:
+    description: The AWS account to authenticate against
+    required: true
+
+  role_name:
+    description: The IAM role's full relative path within the target account (e.g. roles/cloud_deploy)
+    required: true
+
+  aws_region:
+    description: The AWS region to use for the session
+    default: ap-southeast-2
+    required: false
+
+outputs:
+  account_id:
+    description: The authenticated AWS account id
+    value: ${{ inputs.account_id }}
+
+  role_name:
+    description: The assumed role path
+    value: ${{ inputs.role_name }}
+
+  aws_region:
+    description: "The AWS region in use"
+    value: ${{ inputs.aws_region }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 #v6.3.3
+      with:
+        role-to-assume: arn:aws:iam::${{ inputs.account_id }}:role/${{ inputs.role_name }}
+        aws-region: ${{ inputs.aws_region }}
+        unset-current-credentials: 'true'
+        retry-max-attempts: 3

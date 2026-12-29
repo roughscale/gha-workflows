@@ -1,0 +1,32 @@
+name: 'IaC Scan - Terraform (Trivy)'
+description: 'Scan Terraform code for misconfigurations and secrets using Trivy'
+inputs:
+  workspace_dir:
+    description: Path to the Terraform module to scan
+    required: true
+    default: "."
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+    - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+
+    - run: terraform init -backend=false
+      shell: bash
+      working-directory: ${{ inputs.workspace_dir }}
+
+    - uses: reviewdog/action-trivy@c51bf26459dab6a2b5c34e7f43eeb475746f1a00 #v1.18.0
+      with:
+        tool_name: "Vulnerability Report: ${{ inputs.workspace_dir }}"
+
+        trivy_version: v0.69.2
+        trivy_target: ${{ inputs.workspace_dir }}
+
+        trivy_command: fs
+        trivy_flags: '--severity MEDIUM,HIGH,CRITICAL --scanners misconfig,secret --misconfig-scanners terraform'
+
+        filter_mode: nofilter
+        level: info
+        fail_level: error

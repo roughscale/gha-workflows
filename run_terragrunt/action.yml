@@ -1,0 +1,269 @@
+name: Run - Terragrunt
+description: Run a Terragrunt plan, apply, or command against a workspace
+
+inputs:
+  command:
+    description: Shell command to run when type is "command"
+    required: true
+
+  type:
+    description: The type of terraform action - plan|apply|deploy|command|apply_existing
+    default: "command"
+    required: true
+
+  workspace_dir:
+    description: Path to the Terragrunt working directory
+    required: true
+
+  account_id:
+    description: The AWS account to authenticate against
+    required: false
+
+  auth:
+    description: Whether to authenticate to AWS using account_id/role_name before running the command
+    default: "true"
+
+  environment:
+    description: The environment this run applies to
+
+  filters:
+    description: "Newline-separated list of terragrunt filters (https://docs.terragrunt.com/features/filter/); applies to all run and find commands"
+    default: ""
+
+  manage_pr_comments:
+    description: "Manage PR comments for this run: when true, deletes comments from previous runs with the same workflow name and adds a new comment with this run's results"
+    required: false
+    default: "true"
+
+  plan_artifact_id:
+    description: The artifact id of a previous job's plans
+    required: false
+
+  platform:
+    description: The platform this run applies to
+
+  read_only:
+    description: Is the command read only on deployed resources?
+    default: "true"
+
+  role_name:
+    description: The full relative role path to assume (e.g. roles/cloud_deploy)
+    required: false
+
+outputs:
+  plan_artifact_id:
+    description: The artifact id of this run's plans
+    value: ${{ steps.plan_upload.outputs.artifact-id }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+    - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+
+    - uses: roughscale/gha-workflows/auth_aws@main # zizmor: ignore[unpinned-uses]
+      if: ${{ inputs.auth == 'true' }}
+      with:
+        account_id: ${{ inputs.account_id }}
+        role_name: ${{ inputs.role_name }}
+
+    - uses: roughscale/gha-workflows/pr_comment_cleanup@main # zizmor: ignore[unpinned-uses]
+      if: ${{ inputs.manage_pr_comments == 'true' }}
+      with:
+        comment_query: ${{ format('<!-- {0}:{1}:{2}:{3} -->', inputs.platform, inputs.environment, inputs.workspace_dir, github.workflow) }}
+
+    - name: Set Plan Dir
+      id: plan_dir
+      shell: bash
+      env:
+        platform: ${{ inputs.platform }}
+        environment: ${{ inputs.environment }}
+        workspace_dir: ${{ inputs.workspace_dir }}
+      run: |
+        # Setup the plans and put them all in a shared dir
+        plan_dir="$(mktemp -d)"
+        echo "plan_dir=${plan_dir}" >> "$GITHUB_OUTPUT"
+        echo "plan_id=${platform}-${environment}-${workspace_dir/\//_}" >> "$GITHUB_OUTPUT"
+
+    - name: Download Existing Plans
+      id: download_plans
+      if: ${{ inputs.type == 'apply_existing' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 #v8.0.2
+      with:
+        artifact-ids: ${{ inputs.plan_artifact_id }}
+        path: ${{ steps.plan_dir.outputs.plan_dir}}
+
+    - name: filter_args
+      id: filter_args
+      shell: python
+      env:
+        FILTERS: ${{ inputs.filters }}
+      run: |
+        import os
+
+        # Builds the --filter args terragrunt uses when running commands across all units
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+          filters = "--all"
+          if os.environ["FILTERS"] != "":
+            filters = " ".join([ f"--filter {filter}" for filter in os.environ["FILTERS"].splitlines() ])
+
+          f.write(f'filters={filters}\n')
+
+    # Set Terragrunt related env vars in this step so we don't have to add them to each step
+    - name: base_env
+      id: base_env
+      shell: bash
+      env:
+        PLAN_DIR: ${{ steps.plan_dir.outputs.plan_dir}}/${{inputs.workspace_dir}}
+        FILTERS: ${{ steps.filter_args.outputs.filters }}
+      run: |
+        echo "TG_NON_INTERACTIVE=1" >> "$GITHUB_ENV"
+        echo "TG_PROVIDER_CACHE=1" >> "$GITHUB_ENV"
+        echo "TG_OUT_DIR=${PLAN_DIR}" >> "$GITHUB_ENV"
+
+        # Replaces --all with either --all or filter args, controlling which units run
+        echo "TERRAGRUNT_FILTERS=${FILTERS}" >> "$GITHUB_ENV"
+
+    - name: Terragrunt plan
+      id: plan
+      if: inputs.type == 'plan'
+      working-directory: ${{ inputs.workspace_dir }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+
+        EVENT_TYPE: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.number }}
+        PLATFORM: ${{ inputs.platform }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        WORKSPACE_DIR: ${{ inputs.workspace_dir }}
+        PR_COMMENT_ID: ${{ format('<!-- {0}:{1}:{2}:{3} -->', inputs.platform, inputs.environment, inputs.workspace_dir, github.workflow) }}
+
+        # https://github.com/oocx/tfplan2md?tab=readme-ov-file#option-2-docker-image
+        TFPLAN2MD_IMAGE: "oocx/tfplan2md@sha256:1710d83e98f365658c877b59bd95972150f7656f62d588e2a7e864dfc7ae79b2" #1
+
+      shell: bash
+      run: |
+        echo "::group::Terragrunt Planning - ${PLATFORM}-${ENVIRONMENT}"
+        terragrunt run ${TERRAGRUNT_FILTERS} plan
+        echo "::endgroup::"
+
+        # Create an output file for the PR comment so we can do them all at once
+        pr_changes_comment="$(mktemp)"
+        incoming_changes="$(mktemp)"
+        no_changes="$(mktemp)"
+        echo "${PR_COMMENT_ID}" >> $pr_changes_comment
+        echo "# Terraform plans - ${PLATFORM}-${ENVIRONMENT}" >> $pr_changes_comment
+
+        if [[ "${TERRAGRUNT_FILTERS}" == "--all" ]]; then
+          find_filter=""
+        else
+          find_filter="${TERRAGRUNT_FILTERS}"
+        fi
+
+        for i in $( terragrunt find ${find_filter} ); do
+
+          echo "::group::📋 Plan Report - ${i} - ${PLATFORM}-${ENVIRONMENT} 📋"
+
+          needs_apply="$(terragrunt --working-dir "${i}" run -- show -json "${TG_OUT_DIR}/${i}/tfplan.tfplan" | jq -r '.applyable' )"
+
+          if [[ "${needs_apply}" == "true" ]]; then
+            touch /${TG_OUT_DIR}/${i}/needs_apply
+          fi
+
+          # Build the md version of the plan
+          report_title="Terraform plan - ${PLATFORM}-${ENVIRONMENT} - ${i//_/" "}"
+          if [[ "${needs_apply}" == "true" ]]; then
+            report_title="🏗️ ${report_title}"
+          fi
+          plan_md="$( terragrunt --working-dir "${i}" run -- show -json "${TG_OUT_DIR}/${i}/tfplan.tfplan" | docker run -i "${TFPLAN2MD_IMAGE}" --report-title "${report_title}"  --render-target github --details closed )"
+
+          # output the pretty formatted plan to the logs
+          echo "${plan_md}"
+
+          # add the plan to the PR comment
+          if [[ "${needs_apply}" == "true" ]]; then
+            target_output="${incoming_changes}"
+          else
+            target_output="${no_changes}"
+          fi
+
+          if [[ "${needs_apply}" == "true" ]]; then
+            echo "<details open>" >> ${target_output}
+            echo "<summary>🏗️ ${i}</summary>" >> ${target_output}
+          else
+            echo "<details>" >> ${target_output}
+            echo "<summary>${i}</summary>" >> ${target_output}
+          fi
+          echo "" >> ${target_output}
+          echo "${plan_md}" >> ${target_output}
+          echo "" >> ${target_output}
+          echo "</details>" >> ${target_output}
+
+
+          # Look for any destructive changes and detail them as part of the plan output
+          destructive_changes_detected="$(terragrunt --working-dir "${i}" run -- show -json "${TG_OUT_DIR}/${i}/tfplan.tfplan" | jq 'any(.resource_changes[]?; any(.change.actions[]?; . == "delete"))')"
+
+          if [[ "${destructive_changes_detected}" == "true" ]]; then
+            touch /${TG_OUT_DIR}/${i}/destructive_changes_detected
+          fi
+
+          echo "::endgroup::"
+
+        done
+
+        cat "${incoming_changes}" >> "${pr_changes_comment}"
+        cat "${incoming_changes}" >> $GITHUB_STEP_SUMMARY
+        cat "${no_changes}" >> "${pr_changes_comment}"
+        cat "${no_changes}" >> $GITHUB_STEP_SUMMARY
+
+        # Create the comment on the PR
+        if [[ "${EVENT_TYPE}" == "pull_request" ]]; then
+          echo "---"
+          # check size as comments are capped at 65536 characters (262144 bytes)
+          COMMENT_SIZE=$( stat -c %s $pr_changes_comment )
+          if [ $COMMENT_SIZE -gt 262144 ]; then
+            echo "# Terraform plans - ${PLATFORM}-${ENVIRONMENT}" > short_comment
+            echo "" >> short_comment
+            echo "Plan is too large to be added to comments, see Summary instead for details" >> short_comment
+            gh pr comment "${PR_NUMBER}" --body-file short_comment
+          else
+            gh pr comment "${PR_NUMBER}" --body-file "${pr_changes_comment}"
+          fi
+        fi
+
+    - name: Plan Upload
+      id: plan_upload
+      if: ${{ inputs.type == 'plan' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
+      with:
+        name: terragrunt-plans-${{ steps.plan_dir.outputs.plan_id }}
+        path: ${{ steps.plan_dir.outputs.plan_dir }}
+
+    - name: Terragrunt Apply
+      id: apply_plan
+      if: ${{ contains(fromJSON('["apply", "deploy", "apply_existing"]'), inputs.type)}}
+      working-directory: ${{ inputs.workspace_dir }}
+      shell: bash
+      env:
+        # Forces a fresh plan so apply picks up changes between units
+        TG_OUT_DIR: ""
+      run: |
+        terragrunt run ${TERRAGRUNT_FILTERS} apply
+
+    - name: Terragrunt Command
+      id: run_command
+      if: ${{ inputs.type == 'command' }}
+      working-directory: ${{ inputs.workspace_dir }}
+      env:
+        COMMAND: ${{ inputs.command }}
+      shell: bash
+      run: |
+        ${COMMAND}
+
+    - if: ${{ failure() && ( steps.run_command.conclusion == 'failure' || steps.apply_plan.conclusion == 'failure' || steps.plan.conclusion == 'failure' ) }}
+      id: failure_notes
+      shell: bash
+      run: |
+        echo "::notice file=,title=Terragrunt Command Failure::The command you ran failed - check the job logs above for details."
+        exit 1

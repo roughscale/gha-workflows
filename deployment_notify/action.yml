@@ -1,0 +1,129 @@
+name: Deployment - Notify
+description: Notify another repository of a deployment status
+
+inputs:
+  app_id:
+    description: GitHub App ID for generating an installation token
+    required: true
+
+  app_private_key:
+    description: GitHub App private key for generating an installation token
+    required: true
+
+  repository_name:
+    description: The target repository to notify of this deployment
+    required: true
+
+  deployment_id:
+    description: ID of an existing deployment to update
+    required: false
+    default: ""
+
+  deployment_task:
+    description: "A short label for this deployment task - appears in the GitHub UI"
+    default: "deploy"
+    required: false
+
+  environment:
+    description: The environment this deployment runs in
+    required: false
+    default: ""
+
+  platform:
+    description: The platform this deployment runs in
+    required: false
+    default: ""
+
+  repository_owner:
+    description: The owner of the repository to notify
+    required: false
+    default: ""
+
+  repository_sha:
+    description: The commit sha this deployment links to
+    required: false
+    default: ""
+
+  state:
+    description: |
+      The state of the deployment
+      one of error | failure | inactive | in_progress | queued | pending | success
+      or leave empty to use the state of the current job
+    default: ""
+    required: false
+
+outputs:
+  deployment_id:
+    description: The active deployment id
+    value: ${{ inputs.deployment_id != '' && inputs.deployment_id || steps.deployment.outputs.deployment_id }}
+  app_token:
+    description: The generated GitHub App installation token
+    value: ${{ steps.app-token.outputs.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Extract repository name from full path
+      id: repo_name
+      if: ${{ contains(inputs.repository_name, '/') }}
+      shell: bash
+      env:
+        repository_full_name: ${{ inputs.repository_name}}
+      run: |
+        echo "repository_name=${repository_full_name#*/}" >> $GITHUB_OUTPUT
+
+    - name: Create GitHub App token
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e #v3.5.0
+      id: app-token
+      with:
+        client-id: ${{ inputs.app_id }}
+        private-key: ${{ inputs.app_private_key }}
+        owner: ${{ inputs.repository_owner == '' && github.repository_owner || inputs.repository_owner }}
+        repositories: ${{ steps.repo_name.outputs.repository_name != '' && steps.repo_name.outputs.repository_name || inputs.repository_name }}
+        permission-contents: write
+        permission-deployments: write
+
+    - name: Validate required deployment inputs
+      id: check_inputs
+      if: ${{ inputs.deployment_id == '' && ( inputs.platform == '' || inputs.environment == '' || inputs.repository_sha == '' ) }}
+      shell: bash
+      run: |
+        echo "::error::when no deployment_id is provided you must set platform, environment, repository_sha"
+        exit 1
+
+    - name: Create GitHub deployment
+      id: deployment
+      uses: chrnorm/deployment-action@500aa6a23c81ffa1acf71072aee3cfa2cc2e556a #v2.0.8
+      if: ${{ inputs.deployment_id == '' }}
+      with:
+        owner: ${{ inputs.repository_owner == '' && github.repository_owner || inputs.repository_owner }}
+        repo: ${{ steps.repo_name.outputs.repository_name != '' && steps.repo_name.outputs.repository_name || inputs.repository_name }}
+        token: ${{ steps.app-token.outputs.token }}
+        log-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        environment: "${{inputs.platform}}-${{inputs.environment}}"
+        ref: ${{ inputs.repository_sha }}
+        task: ${{ inputs.deployment_task }}
+        production-environment: ${{ inputs.environment == 'prod' }}
+        initial-status: in_progress
+
+    - name: Update deployment status from input
+      id: state_input
+      if: ${{ inputs.deployment_id != '' && inputs.state != '' }}
+      uses: chrnorm/deployment-status@6df8d036fd2fee9eb82936733953da1f8382b41e #v2.0.4
+      with:
+        owner: ${{ inputs.repository_owner == '' && github.repository_owner || inputs.repository_owner }}
+        repo: ${{ steps.repo_name.outputs.repository_name != '' && steps.repo_name.outputs.repository_name || inputs.repository_name }}
+        token: ${{ steps.app-token.outputs.token }}
+        deployment-id: ${{ inputs.deployment_id != '' && inputs.deployment_id || steps.deployment.outputs.deployment_id }}
+        state: ${{ inputs.state }}
+
+    - name: Update deployment status from job result
+      id: state_job
+      if: ${{ inputs.deployment_id != '' }}
+      uses: chrnorm/deployment-status@6df8d036fd2fee9eb82936733953da1f8382b41e #v2.0.4
+      with:
+        owner: ${{ inputs.repository_owner == '' && github.repository_owner || inputs.repository_owner }}
+        repo: ${{ steps.repo_name.outputs.repository_name != '' && steps.repo_name.outputs.repository_name || inputs.repository_name }}
+        token: ${{ steps.app-token.outputs.token }}
+        deployment-id: ${{ inputs.deployment_id != '' && inputs.deployment_id || steps.deployment.outputs.deployment_id }}
+        state: ${{ job.status == 'cancelled' && 'inactive' || job.status }}

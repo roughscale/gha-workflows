@@ -1,0 +1,170 @@
+name: Image - Build Publish
+description: Build a container image, publish it to a registry, and scan it for vulnerabilities
+
+inputs:
+  account_id:
+    description: The AWS account that hosts the container registry
+    required: true
+
+  repository_name:
+    description: The name of the repository to publish the image to
+    required: true
+
+  role_name:
+    description: The full relative role path to assume for registry access (e.g. roles/cloud_deploy)
+    required: true
+
+  snyk_org_id:
+    description: The Snyk organization ID to use for scanning
+    required: true
+
+  snyk_token:
+    description: The Snyk API token to use for scanning
+    required: true
+
+  build_args:
+    description: The build arguments to pass to the build
+    required: false
+
+  context:
+    description: The base path of the docker context
+    required: false
+    default: "."
+
+  dockerfile:
+    description: The path to the dockerfile
+    required: false
+    default: "Dockerfile"
+
+  fail_on_scan_failure:
+    description: Fail a job if the scan results return a failure
+    default: "false"
+
+  flavor:
+    description: Adds a suffix to each tag, for repos that publish multiple images
+    required: false
+
+  image_cache:
+    description: Create a registry backed build cache for this image
+    required: false
+    default: "true"
+
+  provenance:
+    description: Create a provenance attestation manifest in the container image
+    required: false
+    default: "false"
+
+  sbom:
+    description: Create an sbom attestation manifest in the container image
+    required: false
+    default: "false"
+
+  secrets:
+    description: |
+      "List of secrets to expose to the underlying build action (e.g., key=string, GIT_AUTH_TOKEN=mytoken)"
+      Works similarly to build_args
+    required: false
+
+  target:
+    description: The name of the target image in a multistage build
+    required: false
+
+outputs:
+  digest_image_url:
+    description: The image reference, pinned to its digest
+    value: ${{ steps.image_registry.outputs.container_registry_url }}/${{ inputs.repository_name }}@${{ steps.build.outputs.digest }}
+
+  container_digest:
+    description: The digest of the published image
+    value: ${{ steps.build.outputs.digest }}
+
+  tag:
+    description: The base tag for the image
+    value: ${{ toJson(steps.docker_metadata.outputs.json).tags[0] }}
+
+  tags:
+    description: The base tags applied to the image
+    value: ${{ steps.docker_metadata.outputs.tag-names }}
+
+  scan_clean:
+    description: 'true if the scan found no vulnerabilities, false if vulnerabilities were found'
+    value: ${{ steps.snyk_scan.outputs.scan_clean || 'true' }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+    - name: Authenticate to Image Registry
+      id: image_registry
+      uses: roughscale/gha-workflows/artifact_auth_aws@main # zizmor: ignore[unpinned-uses]
+      with:
+        registries: container
+        account_id: ${{ inputs.account_id }}
+        role_name: ${{ inputs.role_name }}
+
+    - name: Set up Docker Buildx
+      id: docker_buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 #v4.4.1
+
+    - name: Docker Metadata
+      id: docker_metadata
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 #v6.2.0
+      env:
+        DOCKER_METADATA_PR_HEAD_SHA: true
+      with:
+        images: |
+          "${{ steps.image_registry.outputs.container_registry_url }}/${{ inputs.repository_name }}"
+        tags: |
+          type=sha,prefix=sha-,format=long,priority=1000
+        flavor: |
+          latest=false
+          suffix=${{ inputs.flavor != null && format('-{0}', inputs.flavor) || '' }}
+
+    - name: Set params for build
+      id: build_params
+      shell: "bash"
+      env:
+        REGISTRY_URL: ${{ steps.image_registry.outputs.container_registry_url }}
+        REPO_NAME: ${{ inputs.repository_name }}
+        CACHE_TAG: ${{ inputs.flavor != null && format('cache-{0}', inputs.flavor) || 'cache' }}
+      run: |
+        echo "cache_to=type=registry,ref=${REGISTRY_URL}/${REPO_NAME}:${CACHE_TAG},mode=max,image-manifest=true,oci-mediatypes=true" >> "$GITHUB_OUTPUT"
+        echo "cache_from=type=registry,ref=${REGISTRY_URL}/${REPO_NAME}:${CACHE_TAG}" >> "$GITHUB_OUTPUT"
+        echo "build_date=$(date '+%Y.%m.%d%H%M')" >> "$GITHUB_OUTPUT"
+
+    - name: Build image
+      id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc #v7.4.0
+      with:
+        push: true
+        load: false
+        context: ${{ inputs.context }} # zizmor: ignore[template-injection]
+        file: ${{ inputs.dockerfile }}
+        target: ${{ inputs.target }}
+        build-args: |
+          GIT_COMMIT=${{ case(github.event_name == 'pull_request', github.event.pull_request.head.sha, github.sha) }}
+          BUILD_DATE=${{ steps.build_params.outputs.build_date }}
+          ${{ inputs.build_args }}
+        secrets: |
+          ${{ inputs.secrets }}
+        cache-to: ${{ inputs.image_cache && steps.build_params.outputs.cache_to || null }}
+        cache-from: ${{ inputs.image_cache && steps.build_params.outputs.cache_from || null }}
+        builder: ${{ steps.docker_buildx.outputs.name }}
+        tags: ${{ steps.docker_metadata.outputs.tags }}
+        labels: ${{ steps.docker_metadata.outputs.labels }}
+
+        # Publish sbom and provenance attestations in the image
+        sbom: ${{ inputs.sbom }}
+        provenance: ${{ inputs.provenance }}
+
+    - name: Scan Image - Snyk
+      id: snyk_scan
+      uses: roughscale/gha-workflows/image_scan_snyk@main # zizmor: ignore[unpinned-uses]
+      with:
+        snyk_token: ${{ inputs.snyk_token }}
+        snyk_org_id: ${{ inputs.snyk_org_id }}
+        container_image_repository: ${{ inputs.repository_name }}
+        tags: ${{ steps.docker_metadata.outputs.tags }}
+        fail_on_scan_failure: ${{ inputs.fail_on_scan_failure }}
+        dockerfile: ${{ inputs.dockerfile }}

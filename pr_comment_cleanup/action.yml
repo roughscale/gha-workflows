@@ -1,0 +1,33 @@
+name: PR Comment Cleanup
+description: Delete existing bot comments on a pull request matching a query
+
+inputs:
+  comment_query:
+    description: The query string to identify comments to delete
+    default: ${{ github.workflow }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+    - name: Delete existing comments
+      if: ${{ github.event_name == 'pull_request' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.number }}
+        COMMENT_QUERY: ${{ inputs.comment_query }}
+
+      shell: bash
+      run: |
+        echo "::group::deleting previous github-actions comments"
+        for i in $( gh pr view "${PR_NUMBER}" --json comments --jq ".comments[] | select( .author.login == \"github-actions\" ) | select( .body | contains(\"${COMMENT_QUERY}\")) .id" ); do
+          gh api graphql -f query="
+          mutation {
+            deleteIssueComment(input: {
+              id: \"${i}\"
+            }){
+              clientMutationId
+            }
+          }"
+        done
+        echo "::endgroup::"
