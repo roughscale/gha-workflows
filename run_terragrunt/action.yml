@@ -26,6 +26,11 @@ inputs:
   environment:
     description: The environment this run applies to
 
+  envvars:
+    description: "Newline-separated KEY=VALUE pairs exported as environment variables before Terragrunt runs"
+    required: false
+    default: ""
+
   filters:
     description: "Newline-separated list of terragrunt filters (https://docs.terragrunt.com/features/filter/); applies to all run and find commands"
     default: ""
@@ -94,21 +99,13 @@ runs:
         artifact-ids: ${{ inputs.plan_artifact_id }}
         path: ${{ steps.plan_dir.outputs.plan_dir}}
 
-    - name: filter_args
-      id: filter_args
-      shell: python
+    - name: Export Custom Env
+      if: ${{ inputs.envvars != '' }}
+      shell: bash
       env:
-        FILTERS: ${{ inputs.filters }}
+        ENVVARS: ${{ inputs.envvars }}
       run: |
-        import os
-
-        # Builds the --filter args terragrunt uses when running commands across all units
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-          filters = "--all"
-          if os.environ["FILTERS"] != "":
-            filters = " ".join([ f"--filter {filter}" for filter in os.environ["FILTERS"].splitlines() ])
-
-          f.write(f'filters={filters}\n')
+        echo "$ENVVARS" >> "$GITHUB_ENV"
 
     # Set Terragrunt related env vars in this step so we don't have to add them to each step
     - name: base_env
@@ -116,14 +113,18 @@ runs:
       shell: bash
       env:
         PLAN_DIR: ${{ steps.plan_dir.outputs.plan_dir}}/${{inputs.workspace_dir}}
-        FILTERS: ${{ steps.filter_args.outputs.filters }}
+        FILTERS: ${{ inputs.filters }}
       run: |
         echo "TG_NON_INTERACTIVE=1" >> "$GITHUB_ENV"
         echo "TG_PROVIDER_CACHE=1" >> "$GITHUB_ENV"
         echo "TG_OUT_DIR=${PLAN_DIR}" >> "$GITHUB_ENV"
 
-        # Replaces --all with either --all or filter args, controlling which units run
-        echo "TERRAGRUNT_FILTERS=${FILTERS}" >> "$GITHUB_ENV"
+        # TG_FILTER/TG_ALL are read natively by terragrunt, controlling which units run
+        if [[ -n "${FILTERS}" ]]; then
+          echo "TG_FILTER=$(echo "${FILTERS}" | paste -sd ',')" >> "$GITHUB_ENV"
+        else
+          echo "TG_ALL=true" >> "$GITHUB_ENV"
+        fi
 
     - name: Terragrunt plan
       id: plan
@@ -145,7 +146,7 @@ runs:
       shell: bash
       run: |
         echo "::group::Terragrunt Planning - ${PLATFORM}-${ENVIRONMENT}"
-        terragrunt run ${TERRAGRUNT_FILTERS} plan
+        terragrunt run plan
         echo "::endgroup::"
 
         # Create an output file for the PR comment so we can do them all at once
@@ -155,15 +156,9 @@ runs:
         echo "${PR_COMMENT_ID}" >> $pr_changes_comment
         echo "# Terraform plans - ${PLATFORM}-${ENVIRONMENT}" >> $pr_changes_comment
 
-        if [[ "${TERRAGRUNT_FILTERS}" == "--all" ]]; then
-          find_filter=""
-        else
-          find_filter="${TERRAGRUNT_FILTERS}"
-        fi
+        for i in $( terragrunt find ); do
 
-        for i in $( terragrunt find ${find_filter} ); do
-
-          echo "::group::📋 Plan Report - ${i} - ${PLATFORM}-${ENVIRONMENT} 📋"
+          echo "::group::Plan Report - ${i} - ${PLATFORM}-${ENVIRONMENT}"
 
           needs_apply="$(terragrunt --working-dir "${i}" run -- show -json "${TG_OUT_DIR}/${i}/tfplan.tfplan" | jq -r '.applyable' )"
 
@@ -174,7 +169,7 @@ runs:
           # Build the md version of the plan
           report_title="Terraform plan - ${PLATFORM}-${ENVIRONMENT} - ${i//_/" "}"
           if [[ "${needs_apply}" == "true" ]]; then
-            report_title="🏗️ ${report_title}"
+            report_title="CHANGES: ${report_title}"
           fi
           plan_md="$( terragrunt --working-dir "${i}" run -- show -json "${TG_OUT_DIR}/${i}/tfplan.tfplan" | docker run -i "${TFPLAN2MD_IMAGE}" --report-title "${report_title}"  --render-target github --details closed )"
 
@@ -190,7 +185,7 @@ runs:
 
           if [[ "${needs_apply}" == "true" ]]; then
             echo "<details open>" >> ${target_output}
-            echo "<summary>🏗️ ${i}</summary>" >> ${target_output}
+            echo "<summary>CHANGES: ${i}</summary>" >> ${target_output}
           else
             echo "<details>" >> ${target_output}
             echo "<summary>${i}</summary>" >> ${target_output}
@@ -249,7 +244,7 @@ runs:
         # Forces a fresh plan so apply picks up changes between units
         TG_OUT_DIR: ""
       run: |
-        terragrunt run ${TERRAGRUNT_FILTERS} apply
+        terragrunt run apply
 
     - name: Terragrunt Command
       id: run_command

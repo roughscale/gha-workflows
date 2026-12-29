@@ -101,7 +101,10 @@ again (into the resolved target account) -> the actual work.
   `pr_comment_cleanup`, conditional on `manage_pr_comments`), plan-artifact
   upload/download (so an apply runs exactly what was planned rather than
   re-planning), and renders plan output as a PR comment using `tfplan2md`
-  with destructive-change detection.
+  with destructive-change detection. The `envvars` input lets a consumer pass
+  arbitrary `KEY=VALUE` pairs through to the job environment before Terragrunt
+  runs, for HCL that reads consumer-specific values via `get_env(...)`
+  (e.g. a state bucket name) without that data needing to live in this repo.
 - `run_terragrunt.yml` (reusable workflow) - thin wrapper exposing
   `run_terragrunt` via `workflow_call`, with a job-level `environment:` gate
   that activates (for GitHub environment protection rules) whenever the run
