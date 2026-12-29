@@ -23,6 +23,11 @@ inputs:
     description: Whether to authenticate to AWS using account_id/role_name before running the command
     default: "true"
 
+  aws_region:
+    description: The AWS region to use for the session
+    default: ap-southeast-2
+    required: false
+
   environment:
     description: The environment this run applies to
 
@@ -72,6 +77,7 @@ runs:
       with:
         account_id: ${{ inputs.account_id }}
         role_name: ${{ inputs.role_name }}
+        aws_region: ${{ inputs.aws_region }}
 
     - uses: roughscale/gha-workflows/pr_comment_cleanup@main # zizmor: ignore[unpinned-uses]
       if: ${{ inputs.manage_pr_comments == 'true' }}

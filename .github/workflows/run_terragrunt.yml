@@ -29,6 +29,12 @@ on:
         type: boolean
         default: true
 
+      aws_region:
+        description: The AWS region to use for the session
+        type: string
+        default: ap-southeast-2
+        required: false
+
       continue_on_error:
         description: Continue past errors in the run job instead of failing
         type: boolean
@@ -75,6 +81,7 @@ jobs:
           envvars: ${{ inputs.envvars }}
 
           auth: ${{ inputs.auth }}
+          aws_region: ${{ inputs.aws_region }}
           account_id: ${{ inputs.account_id }}
           role_name: ${{ inputs.role_name }}
           read_only: ${{ inputs.read_only }}
