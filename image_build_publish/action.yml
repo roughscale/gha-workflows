@@ -97,7 +97,7 @@ runs:
 
     - name: Authenticate to Image Registry
       id: image_registry
-      uses: roughscale/gha-workflows/artifact_auth_aws@main # zizmor: ignore[unpinned-uses]
+      uses: roughscale/gha-workflows/artifact_auth_aws@feature/initial_workflows # zizmor: ignore[unpinned-uses]
       with:
         registries: container
         account_id: ${{ inputs.account_id }}
@@ -160,7 +160,7 @@ runs:
 
     - name: Scan Image - Snyk
       id: snyk_scan
-      uses: roughscale/gha-workflows/image_scan_snyk@main # zizmor: ignore[unpinned-uses]
+      uses: roughscale/gha-workflows/image_scan_snyk@feature/initial_workflows # zizmor: ignore[unpinned-uses]
       with:
         snyk_token: ${{ inputs.snyk_token }}
         snyk_org_id: ${{ inputs.snyk_org_id }}

@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
-      - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+      - uses: roughscale/gha-workflows/toolchain_setup_terraform@feature/initial_workflows # zizmor: ignore[unpinned-uses]
 
       - run: |
           terraform fmt -check -diff -recursive "${{ inputs.workspace_dir }}"
@@ -62,7 +62,7 @@ jobs:
       matrix:
         folder: ${{ fromJson(needs.find-terraform-submodules.outputs.folders) }}
     steps:
-      - uses: roughscale/gha-workflows/validate_terraform@main # zizmor: ignore[unpinned-uses]
+      - uses: roughscale/gha-workflows/validate_terraform@feature/initial_workflows # zizmor: ignore[unpinned-uses]
         with:
           workspace_dir: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}
 
@@ -76,11 +76,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
 
-      - uses: roughscale/gha-workflows/toolchain_setup_terraform@main # zizmor: ignore[unpinned-uses]
+      - uses: roughscale/gha-workflows/toolchain_setup_terraform@feature/initial_workflows # zizmor: ignore[unpinned-uses]
 
       - run: terraform init -backend=false
         working-directory: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}
 
-      - uses: roughscale/gha-workflows/iac_scan_terraform_trivy@main # zizmor: ignore[unpinned-uses]
+      - uses: roughscale/gha-workflows/iac_scan_terraform_trivy@feature/initial_workflows # zizmor: ignore[unpinned-uses]
         with:
           workspace_dir: ${{ inputs.workspace_dir }}/${{ inputs.terraform_submodules_dir }}/${{ matrix.folder }}

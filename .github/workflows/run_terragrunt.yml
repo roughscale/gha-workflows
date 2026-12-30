@@ -70,7 +70,7 @@ jobs:
     continue-on-error: ${{ inputs.continue_on_error }}
     environment: ${{ inputs.read_only == false && format('{0}-{1}', inputs.platform, inputs.environment) ||  null }}
     steps:
-      - uses: roughscale/gha-workflows/run_terragrunt@main # zizmor: ignore[unpinned-uses]
+      - uses: roughscale/gha-workflows/run_terragrunt@feature/initial_workflows # zizmor: ignore[unpinned-uses]
         with:
           workspace_dir: ${{ inputs.workspace_dir }}
           command: ${{ inputs.command }}

@@ -22,7 +22,7 @@ runs:
   using: "composite"
   steps:
     - id: auth_aws
-      uses: roughscale/gha-workflows/auth_aws@main # zizmor: ignore[unpinned-uses]
+      uses: roughscale/gha-workflows/auth_aws@feature/initial_workflows # zizmor: ignore[unpinned-uses]
       with:
         account_id: ${{ inputs.account_id }}
         role_name: ${{ inputs.role_name }}
